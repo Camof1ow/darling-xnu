@@ -171,8 +171,14 @@ static void init_vchroot_path(void)
 // last component (create, probes of absent files) resolves its directory this way and runs the walk for the last
 // component only (its case-insensitive lookup, a dangling symlink). Nothing is cached, so nothing goes stale.
 #define VCH_O_PATH 010000000
+// O_DIRECTORY/O_NOFOLLOW는 aarch64 값이 다르다(conversion/fcntl/open.h 참고)
+#if defined(__aarch64__) || defined(__arm64__)
+#define VCH_O_DIRECTORY 040000
+#define VCH_O_NOFOLLOW 0100000
+#else
 #define VCH_O_DIRECTORY 0200000
 #define VCH_O_NOFOLLOW 0400000
+#endif
 #define VCH_O_CLOEXEC 02000000
 #define VCH_RESOLVE_NO_MAGICLINKS 0x02
 #define VCH_RESOLVE_NO_SYMLINKS 0x04
@@ -253,7 +259,7 @@ static int vch_resolve(const char* path, bool in_prefix, bool follow, char* out,
 	}
 	char buf[50];
 	__simple_sprintf(buf, "/proc/self/fd/%d", fd);
-	int rv = LINUX_SYSCALL(__NR_readlink, buf, out, outsize - 1);
+	int rv = LINUX_SYSCALL(__NR_readlinkat, -100 /* AT_FDCWD */, buf, out, outsize - 1);
 	LINUX_SYSCALL(__NR_close, fd);
 	if (rv <= 0 || rv >= outsize - 1)
 		return VCH_FALLBACK;

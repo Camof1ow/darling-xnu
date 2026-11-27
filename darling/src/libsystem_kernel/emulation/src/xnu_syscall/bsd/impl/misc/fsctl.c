@@ -1,5 +1,6 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/misc/fsctl.h>
 
+#include <darling/emulation/conversion/fcntl/open.h>
 #include <sys/errno.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -71,7 +72,7 @@ static int syncroot_realpath(const char* lpath, char* buf, int size)
 			buf[i] = lpath[i];
 		return n;
 	}
-	long n = LINUX_SYSCALL(__NR_readlink, lpath, buf, size - 1);
+	long n = LINUX_SYSCALL(__NR_readlinkat, -100 /* AT_FDCWD */, lpath, buf, size - 1);
 	if (n <= 0)
 		return -1;
 	buf[n] = 0;
@@ -142,7 +143,7 @@ static long dirstat_get(const char* lpath, struct apfs_dir_stats_req* req)
 	uint64_t children = 0, total = 0, newest = ct;
 	int fds[DIRSTAT_MAX_DEPTH];
 	int depth = 0;
-	fds[0] = LINUX_SYSCALL(__NR_openat, -100, lpath, 0200000 /* O_DIRECTORY */ | 02000000 /* O_CLOEXEC */, 0);
+	fds[0] = LINUX_SYSCALL(__NR_openat, -100, lpath, LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
 	if (fds[0] < 0)
 		return -EACCES;
 	char buf[2048];
@@ -170,7 +171,7 @@ static long dirstat_get(const char* lpath, struct apfs_dir_stats_req* req)
 				total += size;
 			else if ((mode & 0170000) == 0040000 && depth + 1 < DIRSTAT_MAX_DEPTH && children < DIRSTAT_MAX_ENTRIES)
 			{
-				int sub = LINUX_SYSCALL(__NR_openat, fds[depth], d->name, 0200000 | 02000000 | 0400000 /* O_NOFOLLOW */, 0);
+				int sub = LINUX_SYSCALL(__NR_openat, fds[depth], d->name, LINUX_O_DIRECTORY | LINUX_O_CLOEXEC | LINUX_O_NOFOLLOW, 0);
 				if (sub >= 0)
 				{
 					// the rest of this buffer is read again later: rewind the parent to the next entry

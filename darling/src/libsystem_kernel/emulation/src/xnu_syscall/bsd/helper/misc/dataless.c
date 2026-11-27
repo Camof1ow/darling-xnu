@@ -32,6 +32,7 @@
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/bsdflags.h>
 #include <darling/emulation/conversion/stat/common.h>
+#include <darling/emulation/conversion/fcntl/open.h>
 #include <darling/emulation/xnu_syscall/bsd/helper/misc/fdpath.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/network/connect.h>
@@ -172,7 +173,8 @@ static long resolve(const char* path, uint32_t op)
 	while (got < sizeof(rep) && waited < X86SIM_NSPACE_TIMEOUT_MS)
 	{
 		struct { int fd; short events, revents; } pfd = { (int) fd, 1 /* POLLIN */, 0 };
-		r = LINUX_SYSCALL(__NR_poll, &pfd, 1, 1000);
+		struct { long tv_sec, tv_nsec; } ts = { 1, 0 }; // aarch64에는 poll이 없어 ppoll로 1초를 기다린다
+		r = LINUX_SYSCALL(__NR_ppoll, &pfd, 1, &ts, NULL);
 		if (r == 0)
 		{
 			waited += 1000;
@@ -252,7 +254,7 @@ long x86sim_dataless_fault_parent(int ldfd, const char* lpath)
 		return 0;
 	if (is_dataless_manipulator())
 		return 0;
-	int pfd = LINUX_SYSCALL(__NR_openat, ldfd, parent, 010000000 /* O_PATH */ | 0200000 /* O_DIRECTORY */ | 02000000 /* O_CLOEXEC */, 0);
+	int pfd = LINUX_SYSCALL(__NR_openat, ldfd, parent, 010000000 /* O_PATH */ | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
 	if (pfd < 0)
 		return 0;
 	char path[1024];

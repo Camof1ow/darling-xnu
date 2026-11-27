@@ -44,7 +44,12 @@ enum {
  * fallback: LSE/LSE2, LRCPC, FP16, JSCVT, CRC32, AES/SHA1/SHA256/PMULL); the rest read 0, as on a CPU without them.
  * Other processes keep the host's identity and get no hw.optional (Darling never had it).
  */
-#ifndef VARIANT_DYLD
+// aarch64 호스트에서는 모든 프로세스가 네이티브 arm64라 항상 arm64 정체성을 준다. 위 기능 목록(1로 답하는 것)은
+// Snapdragon X Elite(/proc/cpuinfo: fphp crc32 atomics uscat lrcpc jscvt aes pmull sha1 sha2)에 모두 있다.
+// shortcut: 호스트 AT_HWCAP을 읽지 않고 M1 부분집합을 고정으로 답한다, 이 기능이 없는 arm64 CPU를 지원할 때 HWCAP으로 바꾼다
+#if defined(__aarch64__)
+#define X86SIM_ARM64() 1
+#elif !defined(VARIANT_DYLD)
 extern bool darling_x86sim_arm64;
 #define X86SIM_ARM64() (darling_x86sim_arm64)
 #else

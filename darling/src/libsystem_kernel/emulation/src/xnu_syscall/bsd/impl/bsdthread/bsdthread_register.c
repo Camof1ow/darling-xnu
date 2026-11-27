@@ -189,12 +189,15 @@ void pthread_entry_point_wrapper(void* self, int thread_port, void* funptr,
 void wqueue_entry_point_wrapper(void* self, int thread_port, void* stackaddr,
 		void* item, int reuse, int nevents)
 {
-	uintptr_t sp;
+	uintptr_t sp = 0;
 
 	sigexc_thread_setup();
 	// x86Sim: remember where this thread entered _start_wqthread, so a reused thread can
 	// re-enter on the same (empty) stack, see wqueue_entry_point_asm_jump_entry_stack
+#if __x86_64__
 	__asm__ __volatile__ ("movq %%rsp, %0" : "=r"(sp));
+#endif
+	// aarch64: sp가 0이면 entry_stack이 asm_jump로 넘어가고, asm_jump가 스택을 self로 되돌린다
 	_pthread_setspecific_direct(__PTK_DARLING_WQ_ENTRY_SP, sp);
 	_pthread_setspecific_direct(__PTK_DARLING_WQ_FLAGS, reuse); // x86Sim: see wq_mgr_* in workq_kernreturn.c
 	wqueue_entry_point_asm_jump(self, thread_port, stackaddr, item, reuse, nevents);
@@ -208,6 +211,7 @@ void wqueue_entry_point_asm_jump_entry_stack(void* self, int thread_port, void* 
 		void* item, int reuse, int nevents) {
 	uintptr_t entry_sp = _pthread_getspecific_direct(__PTK_DARLING_WQ_ENTRY_SP);
 	_pthread_setspecific_direct(__PTK_DARLING_WQ_FLAGS, reuse); // x86Sim: see wq_mgr_* in workq_kernreturn.c
+#if __x86_64__
 	if (entry_sp == 0)
 		wqueue_entry_point_asm_jump(self, thread_port, stackaddr, item, reuse, nevents);
 
@@ -228,6 +232,10 @@ void wqueue_entry_point_asm_jump_entry_stack(void* self, int thread_port, void* 
 		[sp] "r"(sp), [entry] "r"(entry)
 	);
 	__builtin_unreachable();
+#else
+	(void) entry_sp;
+	wqueue_entry_point_asm_jump(self, thread_port, stackaddr, item, reuse, nevents);
+#endif
 }
 
 // Before you make any changes to the assembly code, I strongly recommend looking at the `_start_wqthread`
