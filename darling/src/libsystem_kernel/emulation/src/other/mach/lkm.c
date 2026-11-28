@@ -136,14 +136,23 @@ void mach_driver_init(const char** applep)
 		// TSD base (its main pthread structure) only there. Register the same base in this library's
 		// table; otherwise the main thread falls back to the shared zero TSD page, and libpthread
 		// adopts a pthread structure with thread_id 0 (breaking mutex ownership checks).
-		void* (*dyld_get_tsd_base)(void) = NULL;
-		if (_libkernel_functions && _libkernel_functions->dyld_func_lookup)
-			_libkernel_functions->dyld_func_lookup("__dyld_get_tsd_base", (void**)&dyld_get_tsd_base);
-		if (dyld_get_tsd_base && !sys_thread_has_tsd_base()) {
-			void* base = dyld_get_tsd_base();
-			if (base != NULL)
-				sys_thread_set_tsd_base(base, 0);
+		void* base = NULL;
+		if (darling_libkernel_functions_present()) {
+			void* (*dyld_get_tsd_base)(void) = NULL;
+			if (_libkernel_functions && _libkernel_functions->dyld_func_lookup)
+				_libkernel_functions->dyld_func_lookup("__dyld_get_tsd_base", (void**)&dyld_get_tsd_base);
+			if (dyld_get_tsd_base)
+				base = dyld_get_tsd_base();
+		} else {
+			// x86sim-arm64: 외래 libSystem(iOS 시뮬레이터)에서는 _libkernel_functions가 그쪽 libSystem의 표라
+			// dyld_func_lookup 자리에 다른 함수(초기화 전의 malloc)가 있다. 부르면 malloc이 독값 존으로 죽는다.
+			// dyld가 정한 메인 스레드 TSD 기준은 패치된 커널의 TPIDRRO_EL0에 있다(PR_ARM64_GET_TPIDRRO).
+			long v = LINUX_SYSCALL(__NR_prctl, 0x58363462 /* PR_ARM64_GET_TPIDRRO */, 0, 0, 0, 0);
+			if (v > 0)
+				base = (void*)v;
 		}
+		if (base != NULL && !sys_thread_has_tsd_base())
+			sys_thread_set_tsd_base(base, 0);
 	}
 #endif
 

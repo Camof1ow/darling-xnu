@@ -172,5 +172,9 @@ void sys_thread_set_tsd_base(void* ptr, int unk)
 #elif defined(__aarch64__)
 	tsd_set(current_tid(), ptr);
 	publish_native_tsd_slot(ptr);
+	// x86sim-arm64: 패치된 커널(PR_ARM64_SET_TPIDRRO, ~/x86sim-arm64/kernel/tpidrro-el0.patch)이면 이 스레드의
+	// TPIDRRO_EL0에 Darwin TSD 기준을 넣는다. dyld가 다시 쓰지 못하는 코드(dyld_sim이 올린 시뮬레이터
+	// shared cache 등)의 `mrs Xd, TPIDRRO_EL0`가 그대로 맞는 값을 읽는다. 패치 없는 커널은 EINVAL, 무시한다.
+	LINUX_SYSCALL(__NR_prctl, 0x58363461 /* PR_ARM64_SET_TPIDRRO */, ptr, 0, 0, 0);
 #endif
 }
