@@ -28,6 +28,7 @@
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getgid.h>
 #include <darling/emulation/common/simple.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
 #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
 #include <sys/signal.h>
@@ -204,12 +205,12 @@ static long x86sim_pid_rusage(int32_t pid, uint32_t flavor, void* buffer)
 	elem = next_stat_elem(&statptr); if (!elem) return -ESRCH;
 	uint64_t start = __simple_atoi(elem, NULL);
 	// ri[0..1] = uuid; then the u64 fields in order (index = 2 + field number)
-	ri[2] = utime * 10000000ULL;                                    // ri_user_time
-	ri[3] = stime * 10000000ULL;                                    // ri_system_time
+	ri[2] = darling_ns_to_mach(utime * 10000000ULL);                // ri_user_time (mach time, see mach_time.h)
+	ri[3] = darling_ns_to_mach(stime * 10000000ULL);                // ri_system_time
 	ri[6] = majflt;                                                 // ri_pageins
 	ri[8] = status_kb(status, "VmRSS") * 1024;                      // ri_resident_size
 	ri[9] = (status_kb(status, "RssAnon") + status_kb(status, "RssShmem")) * 1024; // ri_phys_footprint
-	ri[10] = start * 10000000ULL;                                   // ri_proc_start_abstime
+	ri[10] = darling_ns_to_mach(start * 10000000ULL);               // ri_proc_start_abstime
 	if (flavor >= 4)
 		ri[2 + 28] = status_kb(status, "VmHWM") * 1024;             // ri_lifetime_max_phys_footprint
 	memcpy(buffer, ri, rusage_sizes[flavor]);
@@ -1902,13 +1903,13 @@ static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize)
 	READELEM();
 	uint64_t rss = __simple_atoi(elem, NULL);
 
-	// x86Sim (Align 1): XNU's proc_pidtaskinfo reports sizes in bytes and times in nanoseconds (bsd/kern/proc_info.c
-	// fill_taskprocinfo); /proc/<pid>/stat has rss in pages and times in clock ticks (USER_HZ 100): the resident
-	// size was 4096x too small, the CPU times 10^7x.
+	// x86Sim (Align 1): XNU's proc_pidtaskinfo reports sizes in bytes and times in mach time (bsd/kern/proc_info.c
+	// fill_taskprocinfo; nanoseconds on Intel, 24 MHz ticks on arm64); /proc/<pid>/stat has rss in pages and times in
+	// clock ticks (USER_HZ 100): the resident size was 4096x too small, the CPU times 10^7x.
 	ti->pti_virtual_size = vsize;
 	ti->pti_resident_size = rss * 4096;
-	ti->pti_total_user = utime * 10000000ULL;
-	ti->pti_total_system = stime * 10000000ULL;
+	ti->pti_total_user = darling_ns_to_mach(utime * 10000000ULL);
+	ti->pti_total_system = darling_ns_to_mach(stime * 10000000ULL);
 	// ti->pti_threads_user
 	// ti->pti_threads_system
 	// ti->pti_policy

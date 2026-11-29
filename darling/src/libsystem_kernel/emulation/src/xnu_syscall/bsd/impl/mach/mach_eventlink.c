@@ -8,6 +8,7 @@
 #include <darling/emulation/common/simple.h>
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 #include <darlingserver/rpc.h>
 
 #include <mach/kern_return.h>
@@ -35,12 +36,15 @@ long sys_mach_eventlink_signal(unsigned int eventlink_port, uint64_t signal_coun
 long sys_mach_eventlink_wait_until(unsigned int eventlink_port, uint64_t wait_count, uint64_t deadline,
 		unsigned int clock_id, unsigned int option) {
 	uint64_t result = 0;
-	return finish(dserver_rpc_mach_eventlink_wait_until(eventlink_port, wait_count, deadline, clock_id, option, &result), result);
+	// the deadline is mach time; the server's XNU counts nanoseconds (mach_time.h)
+	return finish(dserver_rpc_mach_eventlink_wait_until(eventlink_port, wait_count, darling_mach_to_ns(deadline), clock_id,
+		option, &result), result);
 }
 
 long sys_mach_eventlink_signal_wait_until(unsigned int eventlink_port, uint64_t wait_count, uint64_t signal_count,
 		uint64_t deadline, unsigned int clock_id, unsigned int option) {
 	uint64_t result = 0;
-	return finish(dserver_rpc_mach_eventlink_signal_wait_until(eventlink_port, wait_count, signal_count, deadline, clock_id,
+	return finish(dserver_rpc_mach_eventlink_signal_wait_until(eventlink_port, wait_count, signal_count,
+		darling_mach_to_ns(deadline), clock_id,
 		option, &result), result);
 }

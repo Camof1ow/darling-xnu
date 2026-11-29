@@ -17,6 +17,7 @@
 #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
 #include <darling/emulation/linux_premigration/ext/sys/linux_time.h>
 #include <darling/emulation/xnu_syscall/machdep/impl/tls.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 #include <elfcalls.h>
 
@@ -246,8 +247,8 @@ uint64_t mach_absolute_time(void)
 	
 	out = ts.tv_nsec;
 	out += ts.tv_sec * NSEC_PER_SEC;
-	
-	return out;
+
+	return darling_ns_to_mach(out);
 }
 
 VISIBLE

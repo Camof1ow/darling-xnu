@@ -15,6 +15,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/linux_premigration/signal/sigexc.h>
 #include <darling/emulation/linux_premigration/ext/darling-nanosleep.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 extern uint64_t mach_absolute_time(void);
 
@@ -50,7 +51,7 @@ int __darling_nanosleep(int cancelable, int64_t tv_sec, int32_t tv_nsec)
 		return 0;
 
 	// an absolute deadline makes the retry after a signal that is not visible to the guest exact
-	uint64_t now = mach_absolute_time();
+	uint64_t now = darling_mach_to_ns(mach_absolute_time()); // CLOCK_MONOTONIC in ns (mach time is 24 MHz on arm64)
 	uint64_t ns = now % 1000000000ull + (uint64_t) tv_nsec;
 	uint64_t sec = now / 1000000000ull + ns / 1000000000ull;
 
