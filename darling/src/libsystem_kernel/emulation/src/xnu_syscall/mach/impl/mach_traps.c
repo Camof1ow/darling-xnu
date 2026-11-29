@@ -20,6 +20,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/conversion/mman/duct_mman.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_sq.h>
+#include <darling/emulation/common/sigsafe_lock.h>
 #include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
 
 #include <darlingserver/rpc.h>
@@ -301,6 +302,130 @@ kern_return_t _kernelrpc_mach_vm_allocate_trap_impl(
 // dropped and its caller would wait for ever).
 static int x86sim_entry_copy_supported = -1;
 
+// x86sim-arm64: the copies are mostly 64 KB xpc_data buffers that libxpc deallocates right after use (~730/s in
+// metalhostd while scrolling); mmap+MAP_POPULATE and munmap (with its TLB shootdown) were ~70% of metalhostd's kernel
+// time (perf, 11-29; 64 KB copy + deallocate: 50-62 us of kernel, 16 page faults). A few freed copies stay mapped and
+// are reused for the next copy of the same size, made writable again and overwritten whole by the pread. Only a
+// deallocate of exactly a range handed out here is kept (a partial one forgets it), and a kept range is reused only
+// while PROCMAP_QUERY still shows plain anonymous private memory there.
+#define VMCOPY_MAX_SIZE (256 * 1024)
+// metalhostd had up to 53 copies out at once and frees them in bursts: 16 kept ones were reused for 31% of the copies
+#define VMCOPY_LIVE 128
+#define VMCOPY_FREE 64
+struct vmcopy_range { uint64_t addr, size; };
+static struct vmcopy_range vmcopy_live[VMCOPY_LIVE], vmcopy_free[VMCOPY_FREE];
+static int vmcopy_nlive, vmcopy_nfree;
+static libsimple_lock_t vmcopy_lock = LIBSIMPLE_LOCK_INITIALIZER;
+static int vmcopy_maps_fd = -1, vmcopy_maps_pid;
+
+// PROCMAP_QUERY (Linux 6.11, <linux/fs.h>): the VMA covering an address
+struct vmcopy_procmap_query {
+	uint64_t size, query_flags, query_addr, vma_start, vma_end, vma_flags, vma_page_size, vma_offset, inode;
+	uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
+	uint64_t vma_name_addr, build_id_addr;
+};
+#define VMCOPY_PROCMAP_QUERY 0xC0686611 /* _IOWR('f', 17, struct procmap_query) */
+#define VMCOPY_VMA_SHARED 0x08
+
+// (vmcopy_lock held) whether [addr, addr + size) is still plain anonymous private memory
+static bool vmcopy_still_anonymous(uint64_t addr, uint64_t size)
+{
+	int pid = LINUX_SYSCALL0(__NR_getpid);
+	if (vmcopy_maps_fd < 0 || vmcopy_maps_pid != pid)   // a forked child must not query its parent's maps
+	{
+		if (vmcopy_maps_fd >= 0)
+			LINUX_SYSCALL1(__NR_close, vmcopy_maps_fd);
+		vmcopy_maps_fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/maps", 02000000 /* O_RDONLY|O_CLOEXEC */);
+		vmcopy_maps_pid = pid;
+		if (vmcopy_maps_fd < 0)
+			return false;
+	}
+	struct vmcopy_procmap_query q = { .size = sizeof(q), .query_addr = addr };
+	if (LINUX_SYSCALL3(__NR_ioctl, vmcopy_maps_fd, VMCOPY_PROCMAP_QUERY, &q) != 0)
+		return false;
+	return q.vma_start <= addr && q.vma_end >= addr + size && q.inode == 0 && q.dev_major == 0 && q.dev_minor == 0
+		&& !(q.vma_flags & VMCOPY_VMA_SHARED);
+}
+
+// a copy handed out whole: its deallocate may keep it (vmcopy_take_back). Entries over the same range are stale (that
+// copy was unmapped some other way and the kernel gave the range out again); a full table drops its oldest entry.
+static void vmcopy_handed_out(uint64_t addr, uint64_t size)
+{
+	static int next;
+	int slot = -1;
+	unsigned long long mask = sigsafe_lock(&vmcopy_lock);
+	for (int i = 0; i < VMCOPY_LIVE; i++)
+	{
+		struct vmcopy_range* r = &vmcopy_live[i];
+		if (r->addr != 0 && r->addr < addr + size && r->addr + r->size > addr)
+		{
+			r->addr = 0;
+			__atomic_sub_fetch(&vmcopy_nlive, 1, __ATOMIC_RELAXED);
+		}
+		if (r->addr == 0 && slot < 0)
+			slot = i;
+	}
+	if (slot < 0)
+	{
+		slot = next;
+		next = (next + 1) % VMCOPY_LIVE;
+		__atomic_sub_fetch(&vmcopy_nlive, 1, __ATOMIC_RELAXED);
+	}
+	vmcopy_live[slot] = (struct vmcopy_range) { addr, size };
+	__atomic_add_fetch(&vmcopy_nlive, 1, __ATOMIC_RELAXED);
+	sigsafe_unlock(&vmcopy_lock, mask);
+}
+
+// mach_vm_deallocate or munmap of [addr, addr + size) in this task: true when it was a copy handed out whole, now kept
+// for reuse (the caller must not unmap it)
+bool __darling_vmcopy_take_back(uint64_t addr, uint64_t size)
+{
+	if (__atomic_load_n(&vmcopy_nlive, __ATOMIC_RELAXED) == 0)
+		return false;
+	bool kept = false;
+	uint64_t end = addr + ((size + 4095) & ~4095ull);
+	unsigned long long mask = sigsafe_lock(&vmcopy_lock);
+	for (int i = 0; i < VMCOPY_LIVE; i++)
+	{
+		struct vmcopy_range* r = &vmcopy_live[i];
+		if (r->addr == 0 || r->addr >= end || r->addr + r->size <= addr)
+			continue;
+		if (r->addr == addr && r->addr + r->size == end && vmcopy_nfree < VMCOPY_FREE)
+		{
+			vmcopy_free[vmcopy_nfree++] = *r;
+			kept = true;
+		}
+		r->addr = 0;   // gone either way: a partial deallocate leaves nothing to keep
+		__atomic_sub_fetch(&vmcopy_nlive, 1, __ATOMIC_RELAXED);
+	}
+	sigsafe_unlock(&vmcopy_lock, mask);
+	return kept;
+}
+
+// a kept copy of exactly this size, writable again (prot), or 0
+static uint64_t vmcopy_reuse(uint64_t size, int prot)
+{
+	uint64_t addr = 0;
+	if (__atomic_load_n(&vmcopy_nfree, __ATOMIC_RELAXED) == 0)
+		return 0;
+	unsigned long long mask = sigsafe_lock(&vmcopy_lock);
+	for (int i = 0; addr == 0 && i < vmcopy_nfree; )
+	{
+		if (vmcopy_free[i].size != size)
+		{
+			i++;
+			continue;
+		}
+		uint64_t a = vmcopy_free[i].addr;
+		vmcopy_free[i] = vmcopy_free[--vmcopy_nfree];   // i now holds the last entry, looked at next
+		// one that fails is dropped: whatever is mapped there now isn't ours
+		if (vmcopy_still_anonymous(a, size) && LINUX_SYSCALL3(__NR_mprotect, a, size, prot) == 0)
+			addr = a;
+	}
+	sigsafe_unlock(&vmcopy_lock, mask);
+	return addr;
+}
+
 kern_return_t __darling_x86sim_vm_map_copy(
 				mach_port_name_t target,
 				mach_vm_address_t *address,
@@ -337,11 +462,16 @@ kern_return_t __darling_x86sim_vm_map_copy(
 
 	mach_vm_address_t addr = *address;
 	kern_return_t kr = KERN_SUCCESS;
-	if ((flags & VM_FLAGS_ANYWHERE) && mask == 0)
+	int prot = (cur_protection | VM_PROT_WRITE) & 7;
+	bool pooled = (flags & VM_FLAGS_ANYWHERE) && mask == 0 && data_adjust == 0 && map_size <= VMCOPY_MAX_SIZE;
+	uint64_t reused = pooled ? vmcopy_reuse(map_size, prot) : 0;
+	if (reused)
+		addr = reused;
+	else if ((flags & VM_FLAGS_ANYWHERE) && mask == 0)
 	{
 		// the usual case: as the vm_map trap's mmap, but MAP_POPULATE: the pages are allocated in one go, not by a
 		// fault per page during the pread (64 KB: 6.5 instead of 9.5 us natively)
-		long r = LINUX_SYSCALL6(__NR_mmap, addr, map_size, (cur_protection | VM_PROT_WRITE) & 7,
+		long r = LINUX_SYSCALL6(__NR_mmap, addr, map_size, prot,
 			LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS | 0x8000 /* LINUX_MAP_POPULATE */, -1, 0);
 		if ((unsigned long)r > (unsigned long)-4096)
 			kr = KERN_NO_SPACE;
@@ -375,6 +505,8 @@ kern_return_t __darling_x86sim_vm_map_copy(
 		return MACH_SEND_INVALID_DEST;
 	}
 
+	if (pooled)
+		vmcopy_handed_out(addr, map_size);
 	*address = addr + data_adjust;
 	return KERN_SUCCESS;
 }
@@ -411,6 +543,9 @@ kern_return_t _kernelrpc_mach_vm_deallocate_trap_impl(
 		{
 			return KERN_SUCCESS;
 		}
+		// a copy from __darling_x86sim_vm_map_copy stays mapped for the next one
+		if (__darling_vmcopy_take_back(address, size))
+			return KERN_SUCCESS;
 
 		ret = munmap((void*)address, size);
 

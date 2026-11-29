@@ -7,6 +7,10 @@
 
 typedef struct voucher_mach_msg_state_s *voucher_mach_msg_state_t;
 
+// x86sim-arm64: a deallocate or munmap of a whole copy from __darling_x86sim_vm_map_copy keeps it for reuse (true: the
+// caller must not unmap it)
+_Bool __darling_vmcopy_take_back(unsigned long long addr, unsigned long long size);
+
 kern_return_t clock_sleep_trap_impl(mach_port_name_t clock_name, sleep_type_t sleep_type, int sleep_sec, int sleep_nsec, mach_timespec_t	*wakeup_time);
 kern_return_t syscall_thread_switch_impl(mach_port_name_t thread_name, int option, mach_msg_timeout_t option_time);
 mach_port_name_t host_self_trap_impl(void);

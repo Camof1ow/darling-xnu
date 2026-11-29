@@ -10,6 +10,7 @@
 #include <darling/emulation/conversion/duct_errno.h>
 #include <darling/emulation/common/base.h>
 #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+#include <darling/emulation/xnu_syscall/mach/impl/mach_traps.h>
 
 static int prot_bsd_to_linux(int prot)
 {
@@ -123,6 +124,10 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
 long sys_munmap(void* addr, unsigned long len)
 {
 	int ret;
+
+	// x86sim-arm64: libxpc frees some copies from __darling_x86sim_vm_map_copy with munmap; those are kept for reuse too
+	if (__darling_vmcopy_take_back((uintptr_t)addr, len))
+		return 0;
 
 	ret = LINUX_SYSCALL2(__NR_munmap, addr, len);
 	if (ret < 0)
